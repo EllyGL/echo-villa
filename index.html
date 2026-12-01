@@ -209,6 +209,7 @@
   }
   .btn-row{display:flex;flex-wrap:wrap;gap:10px}
   .hintline{font-size:10px;letter-spacing:.1em;color:var(--faint);margin-top:18px}
+  .hintline em{font-style:normal;color:var(--gold-dim);opacity:.85}
   .stats{
     display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:rgba(214,178,107,.12);
     border:1px solid rgba(214,178,107,.12);margin:4px 0 26px;
@@ -296,6 +297,15 @@
   /* =====================================================================
      回声别墅 · ECHO VILLA
      单文件 Canvas 2D demo / 5 关 / 声呐显形 + 声音引怪
+
+     v2 改动
+     - 地图只保留建筑结构，每一局重新布置钥匙 / 弹药 / 怪物：
+       出生点 6.5 格内是安全区；怪物保持间距；钥匙深藏且必有守卫；
+       弹药一发在出生点附近，一发在钥匙旁，其余分散到各处。
+     - 五张地图重画为房间式平面（环路、侧厅、纵向交通），
+       不再用一条横穿全图的长走廊或整排货架。
+     - 怪物听见声音后先赶到声源，再以不断扩大的圆圈搜索，
+       搜索结束留在该区域巡逻，不会再走回原来的刷新点。
      ===================================================================== */
 
   // ---------------------------------------------------------------- utils
@@ -341,174 +351,208 @@
     scream:  { R: 900, speed: 1250, reveal: 0.01, color: 'rgba(200,80,63,',   ping: false },
     door:    { R: 400, speed: 700, reveal: 0.9,  color: 'rgba(214,178,107,', ping: false }
   };
-  const MONSTER_CHARS = { c: 'crawler', b: 'brute', s: 'screamer', e: 'elite' };
-
-  // ---------------------------------------------------------------- levels
+  // Map legend:  # wall   W window   T furniture   r rug   L lamp   P spawn   X exit
+  // Keys, ammo caches and monsters are dealt fresh by populateLevel() every run.
   const LEVELS = [
     {
-      no: 1, villa: '白桦别墅', room: '门厅', chapter: '第一栋 · 共五栋',
-      reserve: 3, reload: 1.7,
-      flavor: '门厅的地毯上有一圈干涸的痕迹。你数了数弹匣，六发；备用弹夹轻得不像话。',
-      rule: '开枪是唯一的光。声呐波峰扫过的怪物会短暂显形，同时被枪声引向那个位置。',
-      mechanic: '声呐显形',
-      introHint: '左键开枪。先看清它们，再决定要不要开枪——子弹不多了。',
+      no: 1,
+      villa: "白桦别墅",
+      room: "门厅",
+      chapter: "第一栋 · 共五栋",
+      reserve: 3,
+      reload: 1.7,
+      flavor: "门厅的地毯上有一圈干涸的痕迹。你数了数弹匣，六发；备用弹夹轻得不像话。",
+      rule: "开枪是唯一的光。声呐波峰扫过的怪物会短暂显形，同时被枪声引向那个位置。",
+      mechanic: "声呐显形",
+      introHint: "左键开枪。先看清它们，再决定要不要开枪——子弹不多了。",
+      monsters: {"crawler":3},
+      ammo: 1, guards: 1, safe: 6.5, keyMin: 9,
       map: `
 ####################################
+#################WWWW###############
 ####################################
-############.....X......############
-##........##............##........##
-##........##..L......L..##........##
-##................................##
-##.............T....T........c....##
-##........##............##........##
-##........##............##........##
-##........##....rrrr....##........##
-############....rrrr....############
-############....rcrr....############
-############....rrrr....############
-############....rrrr....############
-##........##....rrrr....##........##
-##.....c..##....rrrr....##........##
-##........##...T....T...##........##
-##................................##
-##...k........................a...##
-##........##..L..P...L..##........##
-##........##............##........##
-##........##............##........##
+################LrXrrL##############
+###TTT..########......##############
+#W#.....#########....#######.TT..#W#
+#W#........######....#######.....#W#
+#W#........#...T......T..........#W#
+###.....#..#.T.........T.....L...###
+#########..#.L.rrrrrrr.L.###.....###
+#########......rrrrrrr...###...T.###
+#########L.....rrrrrrr...###.....###
+#########......rrrrrrr...#####..####
+#########..#.L.rrrrrrr.L.#####..####
+#########..#.T.........T.#####..####
+#########..#.............###.....###
+#W#.....#..#####....########.TT..#W#
+#W#.....#..#####....########.....#W#
+#W#........##..rrrrrr........L...#W#
+###............rrrPrrL...........###
+###TTT..##.............#####.....###
 ####################################
-####################################`
+####################################
+####################################
+`
     },
     {
-      no: 2, villa: '灰烬别墅', room: '长廊', chapter: '第二栋 · 共五栋',
-      reserve: 3, reload: 1.7,
-      flavor: '长廊很长，长到你能听见自己的呼吸在墙上折返。',
-      rule: '换弹、拾取弹药、疾跑都会发出声音。静步很慢，但它们比你快——疾跑能拉开距离，也会暴露你。',
-      mechanic: '声音管理',
-      introHint: '静步很慢，疾跑很快但很吵。按 R 换弹，按 E 拾取。每一次发出声音，都在告诉它们你在哪。',
+      no: 2,
+      villa: "灰烬别墅",
+      room: "长廊",
+      chapter: "第二栋 · 共五栋",
+      reserve: 3,
+      reload: 1.7,
+      flavor: "长廊绕着一间没有窗的中庭。你听见自己的脚步从四个方向折返。",
+      rule: "换弹、拾取弹药、疾跑都会发出声音。静步很慢，但它们比你快——疾跑能拉开距离，也会暴露你。",
+      mechanic: "声音管理",
+      introHint: "静步很慢，疾跑很快但很吵。按 R 换弹，按 E 拾取。每一次发出声音，都在告诉它们你在哪。",
+      monsters: {"crawler":4,"screamer":1,"brute":1},
+      ammo: 2, guards: 2, safe: 6.5, keyMin: 9,
       map: `
 ####################################
+########WWWWW#########WWWWW#########
+##................................##
+##...............L................##
+##................................##
+##....TT.######....########.......##
+#W.........####....######...TT..L.W#
+#W.T.......####....######.........W#
+#W.......#................#......XW#
+##..L#####..L..........L..#####...##
+##...........rrrrrrrrrr...........##
+##...........rrTTrrrTTr...........##
+##...........rrrrrrrrrr.........T.##
+##...#####...rrrrrrrrrr...#####...##
+##...#####..L..........L..#####...##
+##.T.rrrr#................#.......##
+##..LrTTr..####....######.......L.##
+##....P....####....######...TT....##
+##.......######....########.......##
+##................................##
+##...............L................##
+##................................##
 ####################################
-############.L.....###.......#######
-##......####...c...###.......#######
-##......####...T.a.###...c...#######
-##......####.......###.......#######
-##......####.......###.......#######
-##...L..####.......###.......#######
-##......######..########..##########
-####..########..########..##########
-##......rrrrrrrrrrrrrrrrrrrrrr.L..##
-##.P....rrrrrrrrcrrrrrrrrrcrrr...X##
-##......rrrrrrrrrrrrrrrrrrrrrr....##
-############..#########..###########
-############..#########..###########
-##########.......####.......########
-##########.......####.......########
-##########.......####.......########
-##########.a.Tc..####.c.T...########
-##########.......####...k...########
-##########.......####.......########
-##########.....L.####.....L.########
 ####################################
-####################################`
+`
     },
     {
-      no: 3, villa: '红烛别墅', room: '餐厅', chapter: '第三栋 · 共五栋',
-      reserve: 2, reload: 1.7,
-      flavor: '餐桌上的烛火早就灭了，但有人刚刚还在用餐。',
-      rule: '尖啸者会把你的位置告诉整栋别墅。听到尖叫，先杀掉它——如果你还找得到它。',
-      mechanic: '尖啸者',
-      introHint: '尖啸者会让你在几秒内看见所有怪物，代价是它们全都朝你走来。',
+      no: 3,
+      villa: "红烛别墅",
+      room: "餐厅",
+      chapter: "第三栋 · 共五栋",
+      reserve: 2,
+      reload: 1.7,
+      flavor: "餐桌上的烛火早就灭了，但有人刚刚还在用餐。",
+      rule: "尖啸者会把你的位置告诉整栋别墅。听到尖叫，先杀掉它——如果你还找得到它。",
+      mechanic: "尖啸者",
+      introHint: "尖啸者会让你在几秒内看见所有怪物，代价是它们全都朝你走来。",
+      monsters: {"crawler":4,"screamer":2,"brute":1},
+      ammo: 2, guards: 2, safe: 6.5, keyMin: 8,
       map: `
 ####################################
+##########WWWWW#######WWWWW#########
+####################################
+#########.......#####.....X.########
+###.........L...#####...L.......####
+###.............#####...........####
+###..######..##########..#####..####
+###..###.TT..............TT.##..####
+###..###.L................L.#.....##
+##.....#...rTTr......rTTr...#.....##
+##.T...#...rTTr......rTTr...#.....##
+##.....#..........................##
+##...L.........................L..##
+##.T.......rTTr......rTTr...#.....##
+##.....#...rTTr......rTTr...#.....##
+########.L................L.#.....##
+########....................########
+###############..####..#############
+#############..rrrrrr..#############
+#############.LrrrPrr..#############
+#############..........#############
 ####################################
 ####################################
-##......####################......##
-##..k...####################......##
-##.......###################......##
-##...............X................##
-##..a....L..............c.L.......##
-##..L.....c....................a..##
-##.........TT....TT....TT.........##
-########........rrrr..............##
-########........rrrr........########
-########........rrrrs.......########
-########........rrrr........########
-########...TT....TT....TT.........##
-########..........................##
-########.....c...........c........##
-########.L................L.......##
-########..........................##
-#################..#########......##
-#################..#########......##
-#################P.#########......##
-#################..#################
-####################################`
+####################################
+`
     },
     {
-      no: 4, villa: '潮声别墅', room: '酒窖', chapter: '第四栋 · 共五栋',
-      reserve: 2, reload: 1.9,
-      flavor: '酒窖里全是木架和霉味。有什么东西在架子后面，慢慢地呼吸。',
-      rule: '壮汉需要六发子弹，而且走得很慢。别在它面前把弹匣打空。',
-      mechanic: '壮汉与弹药',
-      introHint: '壮汉皮糙肉厚，但走得很慢。别在死胡同里换弹。',
+      no: 4,
+      villa: "潮声别墅",
+      room: "酒窖",
+      chapter: "第四栋 · 共五栋",
+      reserve: 2,
+      reload: 1.9,
+      flavor: "酒窖里全是木架和霉味。有什么东西在架子后面，慢慢地呼吸。",
+      rule: "壮汉需要六发子弹，而且走得很慢。别在它面前把弹匣打空。",
+      mechanic: "壮汉与弹药",
+      introHint: "壮汉皮糙肉厚，但走得很慢。别在死胡同里换弹。",
+      monsters: {"crawler":4,"brute":2},
+      ammo: 2, guards: 2, safe: 6.5, keyMin: 8,
       map: `
 ####################################
+##############WWWWWWW###############
+##############################.X.###
+##############################L..###
+########...TT.............TT.....###
+####rrr#.TT.....TTTT....TT.......###
+####rrr..TT.............TT.......###
+####.........L........L..........###
+########............L............###
+###...........TT..TT.............###
+#W#...L..TT...TT..TT....TT.......#W#
+#W#......TT.............TT.......#W#
+#W#......TT.............TT.......#W#
+#W#......TT...TT..TT....TT.......#W#
+###...........TT..TT.............###
+########...................#########
+####..L#.....L........L....#.rrr####
+####..............L..........rrr####
+####............TTTT.........rrr####
+####...#.TTT...........TTT.#....####
+########.TTTL...rPrr...TTT.#########
 ####################################
-##................................##
-##.k......L...........L..........X##
-##................................##
-##...TTTTTTT..TTTTTTT..TTTTTTT....##
-##...TTTTTTTc.TTTTTTT..TTTTTTT....##
-##................................##
-##........................c.......##
-##TTTTTTT..TTTTTTT..TTTTTTT..TTTTT##
-##TTTTTTT..TTTTTTT..TTTTTTT..TTTTT##
-##................................##
-##..a.............b...........a...##
-##...TTTTTTT..TTTTTTT..TTTTTTT....##
-##...TTTTTTT..TTTTTTT..TTTTTTT....##
-##.L..........................L...##
-##.............c..................##
-##TTTTTTT..TTTTTTT..TTTTTTT..TTTTT##
-##TTTTTTT..TTTTTTT..TTTTTTT..TTTTT##
-##................................##
-##..P....c.......a.L..............##
-##................................##
 ####################################
-####################################`
+####################################
+`
     },
     {
-      no: 5, villa: '黑木别墅', room: '宴会厅', chapter: '第五栋 · 共五栋',
-      reserve: 4, reload: 1.7,
-      flavor: '最后一栋。舞厅的水晶灯垂下来，像一排等待落下的牙。',
-      rule: '钥匙在侧厅，大门在大厅尽头。杀光它们，或者带着钥匙离开。',
-      mechanic: '最后的选择',
-      introHint: '这是最后一栋。你可以杀光，也可以只拿钥匙走人。',
+      no: 5,
+      villa: "黑木别墅",
+      room: "宴会厅",
+      chapter: "第五栋 · 共五栋",
+      reserve: 4,
+      reload: 1.7,
+      flavor: "最后一栋。舞厅的水晶灯垂下来，像一排等待落下的牙。",
+      rule: "钥匙藏在楼里的某个角落，大门在大厅尽头。杀光它们，或者带着钥匙离开。",
+      mechanic: "最后的选择",
+      introHint: "这是最后一栋。你可以杀光，也可以只拿钥匙走人。",
+      monsters: {"crawler":4,"screamer":1,"brute":1,"elite":1},
+      ammo: 3, guards: 2, safe: 7, keyMin: 9,
       map: `
 ####################################
-###############......###############
-###############..P...###############
-###############......###############
-######........................######
-##................................##
-##......L..................L......##
-##.k.......s...................a..##
-##........T....T....T....T........##
-##............rrrrrrrr............##
-##............rrrLrrrr..c.........##
-######........rrrrrrrr........######
-######........rrrerrrr........######
-######........rrrrrrrr........######
-######........rrrrrrrr........######
-######....T....T....T....T....######
-######...............c........######
-######..Lc.................L..######
-######..a..................a..######
-######........................######
-################....################
-################....################
-################..X.################
-####################################`
+############WWWW####WWWW############
+####################################
+############L..L.X....L.############
+#W.T.T.#####............#####.T.T.W#
+#W.rLr.#########....#########.rrr.W#
+#W.rrr....######....#####.....rrr.W#
+#W.rrr........................rrr.W#
+##......##.LT..........TL.##......##
+######...#....rrrrrrrr....#...######
+#######..#....rrrrrrrr....#..#######
+#######..#....rrrrrrrr....#..#######
+#######..#....rrrrrrrr....#..#######
+######...#....rrrrrrrr....#...######
+#W......##....rrrrrrrr....##......W#
+#W.rrr.....LT.rrrrrrrr.TL.....rrr.W#
+#W.rrr........................rLr.W#
+#W.rrr.#########....#########.rrr.W#
+##.T.T.#########....#########.T.T.##
+#############..rrrrrr..#############
+#############....PL....#############
+####################################
+####################################
+####################################
+`
     }
   ];
 
@@ -742,8 +786,10 @@
     mode: 'title',
     levelIndex: 0, level: null,
     grid: [], mapW: 0, mapH: 0,
+    spawn: null, layout: null,
     player: null, monsters: [], pickups: [], noises: [], tracers: [],
     particles: [], blood: [], corpses: [], ripples: [], lamps: [], exit: null,
+    searchRings: [],
     cam: { x: 0, y: 0 },
     shake: 0, hurtFlash: 0, screamFlash: 0, muzzle: 0,
     muzzleX: 0, muzzleY: 0, muzzleAngle: 0,
@@ -897,6 +943,7 @@
     G.grid = rows.map(r => r.padEnd(w, '#').split(''));
     G.monsters = []; G.pickups = []; G.lamps = []; G.exit = null;
     G.noises = []; G.tracers = []; G.particles = []; G.blood = []; G.corpses = []; G.ripples = [];
+    G.searchRings = []; G.layout = null;
     G.nextId = 1;
     let spawn = { x: w * TILE / 2, y: rows.length * TILE / 2 };
     const entityCells = [];
@@ -907,26 +954,6 @@
         const cx = tx * TILE + TILE / 2, cy = ty * TILE + TILE / 2;
         if (ch === 'P') {
           spawn = { x: cx, y: cy };
-          G.grid[ty][tx] = '.'; entityCells.push([tx, ty]);
-        } else if (MONSTER_CHARS[ch]) {
-          const type = MONSTER_CHARS[ch];
-          const md = MONSTER_DEFS[type];
-          G.monsters.push({
-            id: G.nextId++, type, def: md,
-            x: cx, y: cy, r: md.r, hp: md.hp, maxHp: md.hp,
-            angle: rand(0, TAU), homeX: cx, homeY: cy,
-            state: 'idle', idleT: rand(1.5, 4), wait: 0,
-            path: [], pathI: 0, reveal: 0, hitFlash: 0,
-            screamCd: 0, screamT: 0, stun: 0, dead: false, walk: rand(0, 10),
-            stepT: rand(0.1, 0.7), alertX: cx, alertY: cy, stuck: 0,
-            enraged: 0, lungeT: 0, lungeCd: rand(1.2, 3)
-          });
-          G.grid[ty][tx] = '.'; entityCells.push([tx, ty]);
-        } else if (ch === 'a') {
-          G.pickups.push({ type: 'ammo', x: cx, y: cy, taken: false, seed: rand(0, 10), amount: 4 });
-          G.grid[ty][tx] = '.'; entityCells.push([tx, ty]);
-        } else if (ch === 'k') {
-          G.pickups.push({ type: 'key', x: cx, y: cy, taken: false, seed: rand(0, 10), amount: 0 });
           G.grid[ty][tx] = '.'; entityCells.push([tx, ty]);
         } else if (ch === 'X') {
           G.exit = { x: cx, y: cy, tx, ty, side: 'up' };
@@ -968,7 +995,254 @@
       moving: false, walk: 0, dead: false
     };
     G.player = p;
+    G.spawn = { x: spawn.x, y: spawn.y };
     G.hasKey = false; G.allDead = false; G.exitUnlocked = false;
+    populateLevel();
+  }
+
+  // ---------------------------------------------------------------- procedural population
+  // The maps are only architecture. Every run deals a fresh hand of monsters,
+  // caches and one key, with rules:
+  //   * the spawn room and its surroundings are kept clear (safe zone)
+  //   * monsters never crowd into one clump
+  //   * the key is stored deep in the house and always has a guard posted on it
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return arr;
+  }
+
+  function tileOpenness(tx, ty) {
+    let n = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        if (!isSolidTile(tx + dx, ty + dy)) n++;
+      }
+    }
+    return n;
+  }
+
+  function bfsTiles(sx, sy) {
+    const W = G.mapW, H = G.mapH;
+    const d = new Int16Array(W * H).fill(-1);
+    const q = new Int32Array(W * H);
+    let head = 0, tail = 0;
+    if (isSolidTile(sx, sy)) { const n = nearestWalkable(sx, sy); sx = n.tx; sy = n.ty; }
+    const si = sy * W + sx;
+    d[si] = 0; q[tail++] = si;
+    while (head < tail) {
+      const cur = q[head++];
+      const cx = cur % W, cy = (cur / W) | 0;
+      for (let k = 0; k < 4; k++) {
+        const nx = cx + (k === 0 ? 1 : k === 1 ? -1 : 0);
+        const ny = cy + (k === 2 ? 1 : k === 3 ? -1 : 0);
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const ni = ny * W + nx;
+        if (d[ni] !== -1 || isSolidTile(nx, ny)) continue;
+        d[ni] = d[cur] + 1;
+        q[tail++] = ni;
+      }
+    }
+    return d;
+  }
+
+  function makeMonster(type, cell) {
+    const md = MONSTER_DEFS[type];
+    return {
+      id: G.nextId++, type, def: md,
+      x: cell.x, y: cell.y, r: md.r, hp: md.hp, maxHp: md.hp,
+      angle: rand(0, TAU),
+      anchorX: cell.x, anchorY: cell.y,
+      searchX: cell.x, searchY: cell.y, searchT: 0, searchAge: 0, searchWait: 0, searchPulse: 0,
+      state: 'idle', idleT: rand(1.5, 4),
+      path: [], pathI: 0, reveal: 0, hitFlash: 0,
+      screamCd: 0, screamT: 0, stun: 0, dead: false, walk: rand(0, 10),
+      stepT: rand(0.1, 0.7), alertX: cell.x, alertY: cell.y, stuck: 0,
+      enraged: 0, lungeT: 0, lungeCd: rand(1.2, 3)
+    };
+  }
+
+  function populateLevel() {
+    const def = G.level;
+    const p = G.player;
+    const W = G.mapW, H = G.mapH;
+    const stx = Math.floor(p.x / TILE), sty = Math.floor(p.y / TILE);
+    const df = bfsTiles(stx, sty);
+    const safeTiles = def.safe == null ? 6 : def.safe;
+    const keyMin = def.keyMin == null ? 8 : def.keyMin;
+
+    // every walkable tile, with its walking distance from the spawn
+    const cells = [];
+    for (let ty = 0; ty < H; ty++) {
+      for (let tx = 0; tx < W; tx++) {
+        if (isSolidTile(tx, ty)) continue;
+        if (tileAt(tx, ty) === 'L') continue;
+        const d = df[ty * W + tx];
+        if (d < 0) continue;
+        cells.push({
+          tx, ty, d, open: tileOpenness(tx, ty),
+          x: tx * TILE + TILE / 2, y: ty * TILE + TILE / 2
+        });
+      }
+    }
+    const clear = (c, r) => !circleHits(c.x, c.y, r);
+    const onExit = c => !!G.exit && c.tx === G.exit.tx && c.ty === G.exit.ty;
+    const spawnEuclid = c => Math.hypot(c.x - p.x, c.y - p.y);
+    const seenFromSpawn = c => lineClear(p.x, p.y, c.x, c.y, 12);
+    const pickupNear = (x, y, gap) => G.pickups.some(k => dist(x, y, k.x, k.y) < gap);
+    const monsterNear = (x, y, gap) => G.monsters.some(m => dist(x, y, m.x, m.y) < gap);
+
+    // ---- key: deep, secluded, preferably out of sight from the spawn
+    let keyCell = null;
+    const keyPool = cells
+      .filter(c => c.d >= keyMin &&
+        spawnEuclid(c) >= (safeTiles + 3.8) * TILE &&
+        (!G.exit || dist(c.x, c.y, G.exit.x, G.exit.y) > TILE * 2.5))
+      .map(c => ({
+        c,
+        score: c.d * 0.6 + (8 - c.open) * 2.0 + (seenFromSpawn(c) ? 0 : 4) + Math.random() * 16
+      }))
+      .sort((a, b) => b.score - a.score);
+    if (keyPool.length) keyCell = keyPool[0].c;
+    else keyCell = cells.slice().sort((a, b) => b.d - a.d)[0] || cells[0];
+    if (keyCell) {
+      G.pickups.push({ type: 'key', x: keyCell.x, y: keyCell.y, taken: false, seed: rand(0, 10), amount: 0 });
+    }
+
+    // ---- monster roster: the strongest ones are the key guards
+    const comp = def.monsters || {};
+    const types = [];
+    for (const k in comp) for (let i = 0; i < comp[k]; i++) types.push(k);
+    types.sort((a, b) => MONSTER_DEFS[b].hp - MONSTER_DEFS[a].hp);
+    const guardCount = clamp(def.guards || 0, 0, types.length);
+    const guardTypes = types.slice(0, guardCount);
+    const restTypes = types.slice(guardCount);
+    let guardsPlaced = 0;
+
+    if (keyCell) {
+      const guardPool = cells
+        .filter(c => {
+          if (c === keyCell) return false;
+          const dk = dist(c.x, c.y, keyCell.x, keyCell.y) / TILE;
+          return dk >= 1.1 && dk <= 3.4 && c.d >= 2 &&
+            !onExit(c) && spawnEuclid(c) >= safeTiles * TILE;
+        })
+        .map(c => ({ c, dk: dist(c.x, c.y, keyCell.x, keyCell.y) / TILE, roll: Math.random() }))
+        .sort((a, b) => (a.dk + a.roll * 1.4) - (b.dk + b.roll * 1.4));
+      for (const type of guardTypes) {
+        const md = MONSTER_DEFS[type];
+        let chosen = null;
+        for (let pass = 0; pass < 3 && !chosen; pass++) {
+          const maxDk = 3.4 + pass * 1.5;
+          for (const g of guardPool) {
+            if (g.dk > maxDk) continue;
+            if (!clear(g.c, md.r + 3)) continue;
+            if (pickupNear(g.c.x, g.c.y, 24)) continue;
+            if (monsterNear(g.c.x, g.c.y, TILE * 2.2)) continue;
+            chosen = g.c; break;
+          }
+        }
+        if (!chosen) {
+          const fallback = cells
+            .filter(c => c !== keyCell && clear(c, md.r + 3) && !onExit(c) &&
+              spawnEuclid(c) >= safeTiles * TILE &&
+              !pickupNear(c.x, c.y, 24) && !monsterNear(c.x, c.y, TILE * 2.2))
+            .sort((a, b) => dist(a.x, a.y, keyCell.x, keyCell.y) - dist(b.x, b.y, keyCell.x, keyCell.y));
+          chosen = fallback[0] || null;
+        }
+        if (chosen) {
+          const m = makeMonster(type, chosen);
+          m.guard = true;
+          // guards patrol the cache they were posted to, not their exact tile
+          m.anchorX = keyCell.x;
+          m.anchorY = keyCell.y;
+          G.monsters.push(m);
+          guardsPlaced++;
+        }
+      }
+    }
+
+    // ---- ammo: a starter cache, a reward beside the key, the rest spread out
+    const ammoTotal = def.ammo || 0;
+    const ammoSpots = [];
+    const ammoUsable = c => !onExit(c) && clear(c, 13) && !pickupNear(c.x, c.y, TILE * 2.2);
+    const placeAmmo = c => {
+      if (!c) return false;
+      G.pickups.push({ type: 'ammo', x: c.x, y: c.y, taken: false, seed: rand(0, 10), amount: 4 });
+      ammoSpots.push(c);
+      return true;
+    };
+
+    if (ammoTotal > 0) {
+      const starter = cells.filter(c => c.d >= 2 && c.d <= 6 &&
+        ammoUsable(c) && !monsterNear(c.x, c.y, TILE * 2));
+      if (starter.length) placeAmmo(starter[Math.floor(Math.random() * starter.length)]);
+    }
+    if (keyCell && ammoSpots.length < ammoTotal) {
+      const nearKey = cells.filter(c => {
+        const dk = dist(c.x, c.y, keyCell.x, keyCell.y) / TILE;
+        return dk >= 1.3 && dk <= 3.6 && ammoUsable(c) && !monsterNear(c.x, c.y, TILE * 0.8);
+      });
+      if (nearKey.length) placeAmmo(nearKey[Math.floor(Math.random() * nearKey.length)]);
+    }
+    while (ammoSpots.length < ammoTotal) {
+      const farFromAmmo = c => ammoSpots.every(s => dist(c.x, c.y, s.x, s.y) >= TILE * 4);
+      const pool = cells.filter(c => c.d >= 4 && ammoUsable(c) && farFromAmmo(c));
+      if (!pool.length) break;
+      let best = pool[0], bestScore = -Infinity;
+      for (const c of pool) {
+        let score = c.d * 2 + Math.random() * 18 + (seenFromSpawn(c) ? 0 : 12);
+        for (const s of ammoSpots) score += Math.min(140, dist(c.x, c.y, s.x, s.y)) * 0.4;
+        if (score > bestScore) { bestScore = score; best = c; }
+      }
+      placeAmmo(best);
+    }
+    for (const c of shuffle(cells.slice())) {
+      if (ammoSpots.length >= ammoTotal) break;
+      if (ammoUsable(c)) placeAmmo(c);
+    }
+
+    // ---- remaining monsters: outside the safe zone, never clumped
+    for (const type of restTypes) {
+      const md = MONSTER_DEFS[type];
+      let chosen = null;
+      for (const gapTiles of [5, 4.2, 3.4, 2.8]) {
+        const gapPx = TILE * gapTiles;
+        const pool = shuffle(cells.filter(c => {
+          if (c.d < safeTiles) return false;
+          if (onExit(c)) return false;
+          if (spawnEuclid(c) < safeTiles * TILE) return false;
+          if (c.d < 10 && seenFromSpawn(c)) return false;
+          if (!clear(c, md.r + 3)) return false;
+          if (pickupNear(c.x, c.y, 24)) return false;
+          if (monsterNear(c.x, c.y, gapPx)) return false;
+          if (keyCell && dist(c.x, c.y, keyCell.x, keyCell.y) < TILE * 1.8) return false;
+          return true;
+        }));
+        if (pool.length) { chosen = pool[0]; break; }
+      }
+      if (!chosen) {
+        chosen = shuffle(cells.filter(c => c.d >= safeTiles && !onExit(c) &&
+          spawnEuclid(c) >= safeTiles * TILE && clear(c, md.r + 3) &&
+          !pickupNear(c.x, c.y, 20) && !monsterNear(c.x, c.y, TILE * 2)))[0];
+      }
+      if (!chosen) {
+        chosen = shuffle(cells.filter(c => !onExit(c) && spawnEuclid(c) >= safeTiles * TILE &&
+          clear(c, md.r + 3) && !pickupNear(c.x, c.y, 20)))[0];
+      }
+      if (chosen) G.monsters.push(makeMonster(type, chosen));
+    }
+
+    G.layout = {
+      safe: safeTiles, key: keyCell, guards: guardsPlaced,
+      ammo: ammoSpots.length, monsters: G.monsters.length, cells: cells.length
+    };
+    if (params.get('debug') && (G.monsters.length !== types.length || ammoSpots.length !== ammoTotal)) {
+      console.warn('[echo-villa] population shortfall', G.layout, 'wanted monsters', types.length, 'ammo', ammoTotal);
+    }
   }
 
   // ---------------------------------------------------------------- world bake
@@ -985,6 +1259,27 @@
         if (ch === '#' || ch === 'T' || ch === 'W') continue;
         drawFloorTile(g, tx, ty, ch);
       }
+    }
+    // chalk ring marking the safe ground around the spawn
+    if (G.player) {
+      const R = (G.layout ? G.layout.safe : 6) * TILE;
+      g.save();
+      g.strokeStyle = 'rgba(168,216,209,.15)';
+      g.lineWidth = 1.2;
+      g.setLineDash([5, 9]);
+      g.beginPath(); g.arc(G.player.x, G.player.y, R, 0, TAU); g.stroke();
+      g.setLineDash([]);
+      g.strokeStyle = 'rgba(214,178,107,.10)';
+      g.beginPath(); g.arc(G.player.x, G.player.y, TILE * 1.5, 0, TAU); g.stroke();
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * TAU + 0.19;
+        g.strokeStyle = 'rgba(214,178,107,.12)';
+        g.beginPath();
+        g.moveTo(G.player.x + Math.cos(a) * (R - 6), G.player.y + Math.sin(a) * (R - 6));
+        g.lineTo(G.player.x + Math.cos(a) * (R + 6), G.player.y + Math.sin(a) * (R + 6));
+        g.stroke();
+      }
+      g.restore();
     }
     // wall drop shadows
     for (let ty = 0; ty < G.mapH - 1; ty++) {
@@ -1373,12 +1668,36 @@
     if (m.dead) return;
     m.state = 'hunt';
     m.alertX = x; m.alertY = y;
+    m.searchX = x; m.searchY = y;
+    m.searchT = 0; m.searchAge = 0; m.searchWait = 0; m.searchPulse = 0;
+    m.anchorX = x; m.anchorY = y;
     m.angle = Math.atan2(y - m.y, x - m.x);
-    m.wait = 0;
     m.path = findPath(m.x, m.y, x, y, Math.max(9, m.def.r * 0.8));
     m.pathI = 0;
     m.stuck = 0;
-    if (!m.path.length) { m.state = 'search'; m.wait = rand(1.2, 2.2); }
+    if (!m.path.length) beginSearch(m);
+  }
+
+  // Having reached the noise, a monster does not walk home: it sifts the
+  // ground around that spot in slowly widening circles, then keeps patrolling
+  // the area instead of its original spawn point.
+  function beginSearch(m) {
+    m.state = 'search';
+    m.searchT = 0;
+    m.searchAge = 0;
+    m.searchWait = rand(0.2, 0.7);
+    m.searchPulse = rand(0.3, 0.9);
+    m.path = []; m.pathI = 0;
+    m.anchorX = m.searchX; m.anchorY = m.searchY;
+    m.reveal = Math.max(m.reveal || 0, 0.5);
+    let fresh = false;
+    for (const r of G.searchRings) {
+      if (dist(r.x, r.y, m.searchX, m.searchY) < 40 && G.time - r.t0 < 1.8) { fresh = true; break; }
+    }
+    if (!fresh || !G.searchRings.length) {
+      G.searchRings.push({ x: m.searchX, y: m.searchY, t0: G.time, dur: 2.8, max: 240 });
+      while (G.searchRings.length > 8) G.searchRings.shift();
+    }
   }
 
   function updateNoises(dt) {
@@ -1692,9 +2011,9 @@
   // ---------------------------------------------------------------- monsters
   function followPath(m, dt) {
     if (!m.path.length || m.pathI >= m.path.length) {
-      m.state = 'search';
-      m.wait = rand(1.2, 2.6);
-      m.path = [];
+      if (m.state === 'hunt') beginSearch(m);
+      else if (m.state === 'searchMove') { m.state = 'search'; m.searchWait = rand(0.4, 1.0); m.path = []; m.pathI = 0; }
+      else { m.state = 'idle'; m.idleT = rand(1.6, 3.4); m.path = []; }
       return;
     }
     const wp = m.path[m.pathI];
@@ -1703,16 +2022,30 @@
     if (d < 7) {
       m.pathI++;
       if (m.pathI >= m.path.length) {
-        m.state = 'search';
-        m.wait = rand(1.2, 2.6);
-        m.path = [];
+        if (m.state === 'hunt') beginSearch(m);
+        else if (m.state === 'searchMove') { m.state = 'search'; m.searchWait = rand(0.4, 1.0); m.path = []; m.pathI = 0; }
+        else { m.state = 'idle'; m.idleT = rand(1.6, 3.4); m.path = []; }
       }
       return;
     }
-    let speed = (m.state === 'wander' ? m.def.wanderSpeed : m.def.speed) * (m.stun > 0 ? 0 : 1);
+    let speed = m.def.speed;
+    if (m.state === 'wander') speed = m.def.wanderSpeed;
+    else if (m.state === 'searchMove') speed = m.def.wanderSpeed * 1.25;
+    speed *= (m.stun > 0 ? 0 : 1);
     if (m.lungeT > 0) speed *= 1.55;
     else if (m.enraged > 0) speed *= 1.22;
     const step = Math.min(speed * dt, d);
+    if (m.state === 'wander' && G.spawn) {
+      const safeR = (G.layout ? G.layout.safe : 6) * TILE + 4;
+      const nx = m.x + dx / d * step, ny = m.y + dy / d * step;
+      if (dist(nx, ny, G.spawn.x, G.spawn.y) < safeR &&
+          dist(m.x, m.y, G.spawn.x, G.spawn.y) >= safeR) {
+        m.state = 'idle';
+        m.idleT = rand(1.5, 3);
+        m.path = []; m.pathI = 0;
+        return;
+      }
+    }
     const ox = m.x, oy = m.y;
     moveEntity(m, dx / d * step, dy / d * step);
     const moved = Math.hypot(m.x - ox, m.y - oy);
@@ -1723,7 +2056,8 @@
       if (m.stuck > 0.8) {
         m.stuck = 0;
         if (m.state === 'hunt') alertMonster(m, m.alertX, m.alertY);
-        else { m.state = 'search'; m.wait = rand(0.6, 1.2); m.path = []; }
+        else if (m.state === 'searchMove') { m.state = 'search'; m.searchWait = rand(0.5, 1.1); m.path = []; m.pathI = 0; }
+        else { m.state = 'idle'; m.idleT = rand(0.8, 1.8); m.path = []; }
       }
     } else {
       m.stuck = Math.max(0, m.stuck - dt * 2);
@@ -1731,7 +2065,7 @@
     if (moved > 0.15) {
       m.stepT -= dt;
       if (m.stepT <= 0) {
-        m.stepT = m.def.stepGap * (m.state === 'wander' ? 1.6 : 1);
+        m.stepT = m.def.stepGap * (m.state === 'wander' || m.state === 'searchMove' ? 1.5 : 1);
         const alpha = 0.26 + Math.min(0.24, m.def.r / 80);
         G.ripples.push({
           x: m.x, y: m.y, r: 3, max: m.def.ripple, life: 1, maxLife: 1,
@@ -1771,23 +2105,70 @@
         });
       }
 
-      if (m.state === 'hunt' || m.state === 'wander') {
+      if (m.state === 'search' || m.state === 'searchMove') {
+        m.searchAge += dt;
+        m.searchT = m.searchAge;
+      }
+
+      if (m.state === 'hunt' || m.state === 'wander' || m.state === 'searchMove') {
         followPath(m, dt);
       } else if (m.state === 'search') {
-        m.wait -= dt;
-        m.angle += Math.sin(G.time * 1.7 + m.id) * dt * 0.55;
-        if (m.wait <= 0) { m.state = 'idle'; m.idleT = rand(2, 4.5); }
+        m.searchWait -= dt;
+        m.searchPulse = (m.searchPulse || 0) - dt;
+        m.angle += Math.sin(G.time * 1.45 + m.id) * dt * 1.1;
+        if (m.searchPulse <= 0) {
+          m.searchPulse = rand(1.0, 1.8);
+          G.ripples.push({
+            x: m.x, y: m.y, r: 4, max: 30, life: 1, maxLife: 1,
+            color: 'rgba(200,80,63,', alpha: 0.14, speed: 34
+          });
+        }
+        if (m.searchWait <= 0) {
+          m.searchWait = rand(0.6, 1.2);
+          const radius = Math.min(250, 46 + m.searchAge * 16);
+          let target = null;
+          for (let k = 0; k < 14; k++) {
+            const a = rand(0, TAU);
+            const rr = radius * rand(0.78, 1.12);
+            const tx = m.searchX + Math.cos(a) * rr;
+            const ty = m.searchY + Math.sin(a) * rr;
+            if (circleHits(tx, ty, m.r + 2)) continue;
+            target = { x: tx, y: ty };
+            break;
+          }
+          if (!target) {
+            const n = nearestWalkable(Math.floor(m.searchX / TILE), Math.floor(m.searchY / TILE));
+            target = { x: n.tx * TILE + TILE / 2, y: n.ty * TILE + TILE / 2 };
+          }
+          const path = findPath(m.x, m.y, target.x, target.y, Math.max(9, m.def.r * 0.8));
+          if (path.length) { m.state = 'searchMove'; m.path = path; m.pathI = 0; }
+        }
       } else {
         m.idleT -= dt;
         if (m.idleT <= 0) {
           m.idleT = rand(2.4, 5.2);
-          const a = rand(0, TAU), r = rand(45, 130);
-          const tx = m.homeX + Math.cos(a) * r, ty = m.homeY + Math.sin(a) * r;
-          if (!circleHits(tx, ty, m.r)) {
+          const safeR = (G.layout ? G.layout.safe : 6) * TILE + 12;
+          let tx = 0, ty = 0, tries = 0;
+          do {
+            const a = rand(0, TAU), r = rand(45, 118);
+            tx = m.anchorX + Math.cos(a) * r;
+            ty = m.anchorY + Math.sin(a) * r;
+            tries++;
+          } while (tries < 6 && G.spawn && dist(tx, ty, G.spawn.x, G.spawn.y) < safeR);
+          if (!circleHits(tx, ty, m.r) && (!G.spawn || dist(tx, ty, G.spawn.x, G.spawn.y) >= safeR)) {
             const path = findPath(m.x, m.y, tx, ty, Math.max(9, m.def.r * 0.8));
             if (path.length) { m.state = 'wander'; m.path = path; m.pathI = 0; }
           }
         }
+      }
+
+      // a search eventually winds down; the monster keeps patrolling the area
+      if ((m.state === 'search' || m.state === 'searchMove') && m.searchAge > 24) {
+        m.state = 'idle';
+        m.idleT = rand(2.5, 5);
+        m.anchorX = m.searchX;
+        m.anchorY = m.searchY;
+        m.path = []; m.pathI = 0;
       }
 
       const d = dist(m.x, m.y, p.x, p.y);
@@ -1941,6 +2322,9 @@
       r.r += r.speed * dt;
       if (r.life <= 0) G.ripples.splice(i, 1);
     }
+    for (let i = G.searchRings.length - 1; i >= 0; i--) {
+      if (G.time - G.searchRings[i].t0 > G.searchRings[i].dur + 0.2) G.searchRings.splice(i, 1);
+    }
     G.shake *= Math.exp(-6.5 * dt);
     if (G.shake < 0.02) G.shake = 0;
     G.hurtFlash = Math.max(0, G.hurtFlash - dt * 2.3);
@@ -1992,7 +2376,7 @@
       <h1 class="game-title">回声别墅</h1>
       <div class="game-sub">ECHO VILLA</div>
       <p class="tagline">它们看不见你。<br>你也看不见它们。</p>
-      <p class="lede">五栋被回声吞没的别墅。每一栋都有一扇门，和一群只能靠声音找到你的东西。<br>子弹很少。开枪是唯一的光，也是唯一的铃铛。</p>
+      <p class="lede">五栋被回声吞没的别墅。每一栋都有一扇门，和一群只能靠声音找到你的东西。<br>子弹很少。开枪是唯一的光，也是唯一的铃铛。<br>每一局，钥匙、弹药和它们的位置都会重新洗过。</p>
       <button class="btn primary" data-act="start">进入第一栋 <span class="key">Enter</span></button>
       <div class="controls-grid">
         <div><b>WASD</b>静步<span><em>无声</em></span></div>
@@ -2019,7 +2403,7 @@
       </div>
       <div class="objline"><i></i><span>目标：杀死所有怪物，或找到钥匙从大门离开。<br>${lv.introHint}</span></div>
       <button class="btn primary" data-act="enter">进入别墅 <span class="key">Enter</span></button>
-      <div class="hintline">WASD 静步 · 鼠标瞄准 · 左键开枪 · R 换弹 · E 互动</div>
+      <div class="hintline">WASD 静步 · 鼠标瞄准 · 左键开枪 · R 换弹 · E 互动<br><em>出生点周围是安全区，除非你弄出动静 · 每一局物资与怪物都会重新分布 · 钥匙旁一定有守卫</em></div>
     `);
   }
 
@@ -2218,6 +2602,7 @@
     drawTracers();
     drawNoises();
     drawRipples();
+    drawSearchRings();
     drawPickupAura();
     drawLampGlow();
     drawExitGlow();
@@ -2525,6 +2910,24 @@
       ctx.strokeStyle = r.color + a + ')';
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.stroke();
+    }
+  }
+
+  function drawSearchRings() {
+    for (const s of G.searchRings) {
+      const t = clamp((G.time - s.t0) / s.dur, 0, 1);
+      if (t >= 1) continue;
+      const r = 14 + (s.max - 14) * t;
+      const a = (1 - t) * 0.16;
+      ctx.save();
+      ctx.strokeStyle = `rgba(200,80,63,${a})`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 7]);
+      ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = `rgba(200,80,63,${a * 0.5})`;
+      ctx.beginPath(); ctx.arc(s.x, s.y, r * 0.72, 0, TAU); ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -2877,7 +3280,12 @@
   }
 
   G.menuT = 0;
-  if (params.get('debug')) window.__echo = { G, mouse, Sound, beginLevel };
+  if (params.get('debug')) {
+    window.__echo = {
+      G, mouse, Sound, beginLevel, populateLevel, alertMonster, beginSearch,
+      updateMonsters, updateEffects, updatePlaying, findPath, bfsTiles, render, renderGame, TILE
+    };
+  }
   if (autoStart) {
     const startIdx = Number.isFinite(debugLevel) && debugLevel > 0 ? debugLevel - 1 : 0;
     G.total = { kills: 0, time: 0, shots: 0, hits: 0, escapes: 0, cleared: 0 };
